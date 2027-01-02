@@ -1,5 +1,6 @@
 <?php
 
+use LAM\TYPES\ConfiguredType;
 use PHPUnit\Framework\TestCase;
 
 /*
@@ -21,6 +22,7 @@ use PHPUnit\Framework\TestCase;
 */
 
 include_once __DIR__ . '/../../lib/security.inc';
+include_once __DIR__ . '/../../lib/modules/posixGroup.inc';
 
 class UserPasswordGeneratorTest extends TestCase {
 
@@ -452,6 +454,79 @@ class UserPasswordGeneratorTest extends TestCase {
 	public function testTechnicalPassword(): void {
 		$_SESSION['config']->setPasswordGenerator(['mode' => 'syllables', 'count' => '3']);
 		$this->assertGreaterThanOrEqual(40, strlen(generateRandomPassword(40, false)));
+	}
+
+	private function editor(string $scope, array $modules): accountContainer {
+		$account = new accountContainer(new ConfiguredType(null, $scope, $scope), 'test');
+		(new ReflectionProperty(accountContainer::class, 'module'))->setValue($account, $modules);
+		return $account;
+	}
+
+	private function request(array $modules): array {
+		return ['password1' => '', 'password2' => '', 'random' => 'true', 'modules' => $modules];
+	}
+
+	public function testOnlyUsersGetTheProfileFormat(): void {
+		$_SESSION['config']->setPasswordGenerator(['lengthMode' => 'fixed', 'length' => '37']);
+		$input = $this->request(['password_cb_test']);
+		foreach (['user' => 37, 'group' => strlen(generateRandomPassword())] as $scope => $length) {
+			$account = $this->editor($scope, ['test' => new PasswordTestModule()]);
+			$result = $account->setNewPassword($input);
+			$this->assertSame('false', $result['errorsOccurred']);
+			$this->assertSame($length, $account->getAccountModules()['test']->length);
+		}
+	}
+
+	public function testNoPasswordWithoutSelectedModule(): void {
+		$account = $this->editor('user', ['test' => new PasswordTestModule()]);
+		$missing = $this->request([]);
+		unset($missing['modules']);
+		foreach ([$missing, $this->request([]), $this->request(['password_cb_unknown'])] as $input) {
+			$result = $account->setNewPassword($input);
+			$this->assertSame('true', $result['errorsOccurred']);
+			$this->assertStringNotContainsString(_('The password was set to:'), $result['messages']);
+		}
+	}
+
+	public function testRejectedPasswordDoesNotChangeTheEditor(): void {
+		$account = $this->editor('user', ['first' => new PasswordTestModule(), 'second' => new PasswordTestModule(true)]);
+		$result = $account->setNewPassword($this->request(['password_cb_first', 'password_cb_second']));
+		$this->assertSame('true', $result['errorsOccurred']);
+		$this->assertStringNotContainsString(_('The password was set to:'), $result['messages']);
+		foreach ($account->getAccountModules() as $module) {
+			$this->assertSame(0, $module->length);
+		}
+	}
+
+	public function testSecondChangeClearsPendingNotifications(): void {
+		$account = $this->editor('user', ['test' => new PasswordTestModule()]);
+		$fields = ['sendPasswordViaMail', 'sendPasswordViaSms', 'sendPasswordViaMailAlternateAddress'];
+		foreach ($fields as $field) {
+			(new ReflectionProperty(accountContainer::class, $field))->setValue($account, 'previous');
+		}
+		$result = $account->setNewPassword($this->request(['password_cb_test']));
+		$this->assertSame('false', $result['errorsOccurred']);
+		foreach ($fields as $field) {
+			$this->assertNull((new ReflectionProperty(accountContainer::class, $field))->getValue($account));
+		}
+	}
+
+}
+
+/**
+ * Simulate a module that updates its attributes before checking the password
+ * history. Only the length is needed to observe a pending change.
+ */
+class PasswordTestModule extends posixGroup {
+
+	public int $length = 0;
+
+	public function __construct(private bool $reject = false) {
+	}
+
+	public function passwordChangeRequested(string $password, array $modules, bool $forcePasswordChange): array {
+		$this->length = strlen($password);
+		return $this->reject ? [['ERROR', 'Rejected']] : [];
 	}
 
 }

@@ -1195,9 +1195,10 @@ class accountContainer {
 		$password2 = $input['password2'];
 		$random = $input['random'] === 'true';
 		$modules = [];
-		foreach ($input['modules'] as $moduleName) {
+		foreach ($input['modules'] ?? [] as $moduleName) {
 			$moduleName = str_replace('password_cb_', '', $moduleName);
-			if (array_key_exists($moduleName, $this->module)) {
+			$target = $this->module[$moduleName] ?? null;
+			if (($target instanceof passwordService) && $target->managesPasswordAttributes()) {
 				$modules[] = $moduleName;
 			}
 		}
@@ -1207,6 +1208,21 @@ class accountContainer {
 		];
 		$sendMail = isset($input['sendMail']) && ($input['sendMail'] == 'true');
 		$sendSms = isset($input['sendSms']) && ($input['sendSms'] == 'true');
+		if (empty($modules)) {
+			$return['messages'] = StatusMessage('ERROR', _('Please select at least one password module.'), '', [], true);
+			$return['errorsOccurred'] = 'true';
+			return $return;
+		}
+		$alternateAddress = null;
+		if (isLAMProVersion() && $sendMail && ($_SESSION['config']->getLamProMailAllowAlternateAddress() != 'false')
+				&& !empty($input['sendMailAlternateAddress'])) {
+			if (!get_preg($input['sendMailAlternateAddress'], 'email')) {
+				$return['messages'] = StatusMessage('ERROR', _('Alternate recipient'), _('Please enter a valid email address!'), [], true);
+				$return['errorsOccurred'] = 'true';
+				return $return;
+			}
+			$alternateAddress = $input['sendMailAlternateAddress'];
+		}
 		if ($random) {
 			try {
 				$password1 = $this->generateAccountPassword();
@@ -1230,65 +1246,50 @@ class accountContainer {
 				$return['errorsOccurred'] = 'true';
 			}
 		}
-		$forcePasswordChange = false;
-		if (isset($input['forcePasswordChange']) && ($input['forcePasswordChange'] == 'true')) {
-			$forcePasswordChange = true;
-		}
+		$forcePasswordChange = ($input['forcePasswordChange'] ?? 'false') === 'true';
 		$return['forcePasswordChange'] = $forcePasswordChange;
-		if ($return['errorsOccurred'] === 'false') {
-			// set new password
-			foreach ($this->module as $module) {
-				if ($module instanceof passwordService) {
-					$messages = $module->passwordChangeRequested($password1, $modules, $forcePasswordChange);
-					for ($m = 0; $m < count($messages); $m++) {
-						if ($messages[$m][0] == 'ERROR') {
-							$return['errorsOccurred'] = 'true';
-						}
-						if (count($messages[$m]) === 2) {
-							$return['messages'] .= StatusMessage($messages[$m][0], $messages[$m][1], '', [], true);
-						}
-						elseif (count($messages[$m]) === 3) {
-							$return['messages'] .= StatusMessage($messages[$m][0], $messages[$m][1], $messages[$m][2], [], true);
-						}
-						elseif (count($messages[$m]) === 4) {
-							$return['messages'] .= StatusMessage($messages[$m][0], $messages[$m][1], $messages[$m][2], $messages[$m][3], true);
-						}
-					}
-				}
-			}
-		}
-		// Wait for all password modules to accept the value before showing
-		// it to the operator or preparing a notification.
-		if ($random && ($return['errorsOccurred'] === 'true')) {
+		if ($return['errorsOccurred'] === 'true') {
 			return $return;
 		}
+
+		// A module can change its attributes before another one rejects
+		// the password. Apply the changes to copies so that a later save
+		// cannot write a rejected password to the directory.
+		$updated = [];
+		foreach ($this->module as $name => $module) {
+			if (!($module instanceof passwordService)) {
+				continue;
+			}
+			$updated[$name] = clone $module;
+			$messages = $updated[$name]->passwordChangeRequested($password1, $modules, $forcePasswordChange);
+			foreach ($messages as $message) {
+				if ($message[0] === 'ERROR') {
+					$return['errorsOccurred'] = 'true';
+				}
+				$return['messages'] .= StatusMessage($message[0], $message[1], $message[2] ?? '', $message[3] ?? [], true);
+			}
+		}
+		if ($return['errorsOccurred'] === 'true') {
+			return $return;
+		}
+		$this->module = array_replace($this->module, $updated);
 		if ($random && !$sendMail && !$sendSms) {
 			$return['messages'] .= StatusMessage('INFO', _('The password was set to:') . ' ' . htmlspecialchars($password1), '', [], true);
 		}
-		if (isLAMProVersion() && $sendMail) {
-			$this->sendPasswordViaMail = $password1;
-			if (($_SESSION['config']->getLamProMailAllowAlternateAddress() != 'false') && !empty($input['sendMailAlternateAddress'])) {
-				if (!get_preg($input['sendMailAlternateAddress'], 'email')) {
-					$return['messages'] .= StatusMessage('ERROR', _('Alternate recipient'), _('Please enter a valid email address!'), [], true);
-					$return['errorsOccurred'] = 'true';
-				}
-				$this->sendPasswordViaMailAlternateAddress = $input['sendMailAlternateAddress'];
-			}
-		}
-		if (isLAMProVersion() && $sendSms) {
-			$this->sendPasswordViaSms = $password1;
-		}
-		if ($return['errorsOccurred'] === 'false') {
-			$return['messages'] .= StatusMessage('INFO', _('The new password will be stored in the directory after you save this account.'), '', [], true);
-			$this->extraInfoAttributes['INFO.passwordUpdated'] = 'yes';
-			$this->extraInfoAttributes['INFO.forcePasswordChange'] = $forcePasswordChange ? 'yes' : 'no';
-			$this->extraInfoAttributes['INFO.passwordChangeModules'] = implode(', ', $modules);
-			$this->extraInfoAttributes['INFO.passwordChangeType'] = $random ? 'random' : 'manual';
-			$this->extraInfoAttributes['INFO.sendPasswordViaEmail'] = $sendMail ? 'yes' : 'no';
-			$this->extraInfoAttributes['INFO.sendPasswordViaSms'] = $sendSms ? 'yes' : 'no';
-			if (!empty($input['sendMailAlternateAddress'])) {
-				$this->extraInfoAttributes['INFO.sendPasswordAlternateAddress'] = $input['sendMailAlternateAddress'];
-			}
+		// Only the last successful change before saving should be sent.
+		$this->sendPasswordViaMail = (isLAMProVersion() && $sendMail) ? $password1 : null;
+		$this->sendPasswordViaSms = (isLAMProVersion() && $sendSms) ? $password1 : null;
+		$this->sendPasswordViaMailAlternateAddress = $alternateAddress;
+		$return['messages'] .= StatusMessage('INFO', _('The new password will be stored in the directory after you save this account.'), '', [], true);
+		$this->extraInfoAttributes['INFO.passwordUpdated'] = 'yes';
+		$this->extraInfoAttributes['INFO.forcePasswordChange'] = $forcePasswordChange ? 'yes' : 'no';
+		$this->extraInfoAttributes['INFO.passwordChangeModules'] = implode(', ', $modules);
+		$this->extraInfoAttributes['INFO.passwordChangeType'] = $random ? 'random' : 'manual';
+		$this->extraInfoAttributes['INFO.sendPasswordViaEmail'] = $sendMail ? 'yes' : 'no';
+		$this->extraInfoAttributes['INFO.sendPasswordViaSms'] = $sendSms ? 'yes' : 'no';
+		unset($this->extraInfoAttributes['INFO.sendPasswordAlternateAddress']);
+		if ($alternateAddress !== null) {
+			$this->extraInfoAttributes['INFO.sendPasswordAlternateAddress'] = $alternateAddress;
 		}
 		return $return;
 	}
@@ -1299,6 +1300,10 @@ class accountContainer {
 	 * @throws LAMException no valid password could be generated
 	 */
 	private function generateAccountPassword(): string {
+		// Groups and other account types share this dialog with users.
+		if ($this->type->getScope() !== 'user') {
+			return generateRandomPassword();
+		}
 		$names = [];
 		$attributes = [];
 		foreach ($this->module as $module) {

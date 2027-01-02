@@ -410,7 +410,8 @@ function getRandomPasswordAlphabets(): array {
 }
 
 /**
- * Generates a random password with 14 digits by default.
+ * Generates a random password with 14 random characters by default.
+ * Required character counts are added to the random part.
  *
  * @param int $length length of password (defaults to 14)
  * @param bool $checkStrength check if the password matches the policy
