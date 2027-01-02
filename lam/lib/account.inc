@@ -367,36 +367,33 @@ function generateUserPassword(array $userNames = [], array $otherUserAttrs = [])
 }
 
 /**
- * LAM's original calculation adds the minimum for each class to the
- * random part. Share these counts with the preview so both use the
- * same global and profile limits for existing installations.
+ * Read the effective minimums for the profile being edited or used.
+ * As in checkPasswordStrength(), an empty field inherits the global value.
+ *
+ * @return array{int,int,int,int,int} length, lowercase, uppercase, digits and symbols
+ */
+function getPasswordPolicyMinimums(LAMCfgMain $cfg, ?LAMConfig $profile): array {
+	$override = static fn(?string $value, int $default): int => is_numeric($value) ? (int) $value : $default;
+	return [
+		$override($profile?->getPwdPolicyMinLength(), $cfg->passwordMinLength),
+		$override($profile?->getpwdPolicyMinLowercase(), $cfg->passwordMinLower),
+		$override($profile?->getPwdPolicyMinUppercase(), $cfg->passwordMinUpper),
+		$override($profile?->getPwdPolicyMinNumeric(), $cfg->passwordMinNumeric),
+		$override($profile?->getPwdPolicyMinSymbolic(), $cfg->passwordMinSymbol)
+	];
+}
+
+/**
+ * LAM's original calculation keeps the global minimum even if the profile
+ * specifies a shorter length. It adds the class minimums to the random part.
  *
  * @return array{int,int,int,int,int} random, lowercase, uppercase, digits and symbols
  */
-function getRandomPasswordLengths(int $length): array {
+function getRandomPasswordLengths(int $length, ?LAMConfig $profile = null): array {
 	$cfg = $_SESSION['cfgMain'] ?? new LAMCfgMain();
-	$minLength = $cfg->passwordMinLength;
-	$length = max($length, $minLength);
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinLength())) {
-		$length = max($length, $_SESSION['config']->getPwdPolicyMinLength());
-	}
-	$minLower = $cfg->passwordMinLower;
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getpwdPolicyMinLowercase())) {
-		$minLower = intval($_SESSION['config']->getpwdPolicyMinLowercase());
-	}
-	$minUpper = $cfg->passwordMinUpper;
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinUppercase())) {
-		$minUpper = $_SESSION['config']->getPwdPolicyMinUppercase();
-	}
-	$minNumeric = $cfg->passwordMinNumeric;
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinNumeric())) {
-		$minNumeric = $_SESSION['config']->getPwdPolicyMinNumeric();
-	}
-	$minSymbols = $cfg->passwordMinSymbol;
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinSymbolic())) {
-		$minSymbols = $_SESSION['config']->getPwdPolicyMinSymbolic();
-	}
-	return [(int) $length, (int) $minLower, (int) $minUpper, (int) $minNumeric, (int) $minSymbols];
+	$counts = getPasswordPolicyMinimums($cfg, $profile ?? $_SESSION['config'] ?? null);
+	$counts[0] = max($length, $cfg->passwordMinLength, $counts[0]);
+	return $counts;
 }
 
 /**
@@ -420,7 +417,18 @@ function getRandomPasswordAlphabets(): array {
  * @return String password
  */
 function generateRandomPassword($length = 14, bool $checkStrength = true): string {
-	[$length, $minLower, $minUpper, $minNumeric, $minSymbols] = getRandomPasswordLengths($length);
+	return generateRandomPasswordFromPools(getRandomPasswordLengths($length), $checkStrength);
+}
+
+/**
+ * Draw from the original pools. The profile preview passes the same
+ * counts it used for the estimate, even when editing another profile.
+ *
+ * @param int[] $lengths random, lowercase, uppercase, digits and symbols
+ * @param bool $checkStrength whether to run the original policy check
+ */
+function generateRandomPasswordFromPools(array $lengths, bool $checkStrength): string {
+	[$length, $minLower, $minUpper, $minNumeric, $minSymbols] = $lengths;
 	[$listAll, $listLower, $listUpper, $listNumeric, $listSymbol] = getRandomPasswordAlphabets();
 	$allLength = strlen($listAll);
 	$lowerLength = strlen($listLower);

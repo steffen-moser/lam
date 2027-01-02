@@ -746,12 +746,17 @@ function showPasswordGenerator(htmlResponsiveRow $container, LAMConfig $conf): v
 	$random->add($maximum);
 	$random->add(new htmlResponsiveInputField(_('Allowed characters'), 'pwdGen_alphabet', $settings['alphabet'], '243'));
 	$row->add($random);
-	$lists = UserPasswordGenerator::getWordLists();
-	// Keep the selection if a custom list is missing after a migration.
+	$lists = [];
+	foreach (UserPasswordGenerator::getWordLists() as $name) {
+		$lists[$name] = $name;
+	}
+	// Keep a missing selection visible after a migration. Never switch
+	// to a different vocabulary just because the file is absent.
 	if (!in_array($settings['list'], $lists, true)) {
-		$lists[] = $settings['list'];
+		$lists[sprintf(_('%s (not installed)'), $settings['list'])] = $settings['list'];
 	}
 	$list = new htmlResponsiveSelect('pwdGen_list', $lists, [$settings['list']], _('Word list'), '245');
+	$list->setHasDescriptiveElements(true);
 	$list->setTransformSingleSelect(false);
 	$row->add($list);
 	$min = new htmlResponsiveInputField(_('Minimum word length'), 'pwdGen_minLength', $settings['minLength'], '245');
@@ -877,7 +882,7 @@ function printPasswordPreview(): void {
 	// Evaluate both configurations in this request. A previous example
 	// may already reflect unsaved edits and is unsuitable for comparison.
 	try {
-		$previous = (new UserPasswordGenerator($profile->getPasswordGenerator()))->getEntropyEstimate()['bits'];
+		$previous = (new UserPasswordGenerator($profile->getPasswordGenerator()))->getEntropyEstimate()['unrounded'];
 	}
 	catch (LAMException $e) {
 		// A missing word list in the previous configuration must not prevent corrections.
@@ -892,8 +897,10 @@ function printPasswordPreview(): void {
 		$example = $generator->generateChecked();
 		$estimate = $generator->getEntropyEstimate();
 		$bits = $estimate['bits'];
-		if (($bits !== null) && ($previous !== null) && ($bits < $previous)) {
-			$estimate['warning'] = sprintf(_('Lower estimate than before editing (%s bits). Consider increasing the length or the number of words or syllables.'), $previous);
+		if (($estimate['unrounded'] !== null) && ($previous !== null) && ($estimate['unrounded'] < $previous)) {
+			$estimate['warning'] = ($bits === (int) floor($previous))
+				? _('The estimate decreased by less than one bit. The displayed whole number is unchanged.')
+				: sprintf(_('Lower estimate than before editing (%s bits). Consider increasing the length or the number of words or syllables.'), (int) floor($previous));
 		}
 		echo json_encode([
 			'description' => $generator->getDescription(),

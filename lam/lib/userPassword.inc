@@ -63,6 +63,10 @@ final class UserPasswordGenerator {
 	/** @var string[][] subsequent parts may use a different capitalization */
 	private array $otherParts = [];
 	private string $digits = '';
+	/** @var int[] non-empty only when the original generator supplies the draws */
+	private array $originalLengths = [];
+	private bool $shortestWordsPass = true;
+	private bool $variableWordLength = false;
 
 	/**
 	 * @param array<string,mixed> $settings server profile settings
@@ -78,7 +82,8 @@ final class UserPasswordGenerator {
 			}
 			$this->settings[$key] = $value;
 		}
-		$this->validate($profile);
+		$this->validate();
+		$this->applyPolicy($profile ?? $_SESSION['config'] ?? null);
 	}
 
 	/**
@@ -100,7 +105,7 @@ final class UserPasswordGenerator {
 	/**
 	 * @throws LAMException invalid settings
 	 */
-	private function validate(?LAMConfig $profile): void {
+	private function validate(): void {
 		$s = $this->settings;
 		if (!in_array($s['avoid'], ['true', 'false'], true)) {
 			throw new LAMException(_('Invalid password generator settings.'));
@@ -114,9 +119,6 @@ final class UserPasswordGenerator {
 				throw new LAMException(_('Please enter at least two different valid password characters.'));
 			}
 			$this->settings['alphabet'] = $alphabet;
-			if ($s['lengthMode'] !== 'legacy') {
-				$this->setLengthRange($profile);
-			}
 			return;
 		}
 		if (!in_array($s['mode'], ['words', 'syllables'], true)
@@ -140,27 +142,42 @@ final class UserPasswordGenerator {
 	}
 
 	/**
-	 * Apply the same profile overrides as checkPasswordStrength(). When an
-	 * administrator edits another profile, its limits take precedence over
-	 * the ones in the current session. An empty field inherits the global value.
+	 * Reject impossible local requirements when saving a profile. Check
+	 * them again before use because the global policy or a list can change.
+	 * Account-specific and external checks belong to generateChecked().
 	 *
 	 * @throws LAMException incompatible password policy
 	 */
-	private function setLengthRange(?LAMConfig $profile): void {
-		$profile ??= $_SESSION['config'] ?? null;
+	private function applyPolicy(?LAMConfig $profile): void {
+		// Keep the original draws only for the original pools. A custom
+		// alphabet can still use LAM's previous length calculation.
+		$s = $this->settings;
+		if (($s['mode'] === 'random') && ($s['lengthMode'] === 'legacy')
+			&& ($s['alphabet'] === count_chars(getRandomPasswordAlphabets()[0], 3))) {
+			$this->originalLengths = getRandomPasswordLengths(14, $profile);
+			return;
+		}
 		$cfg = $_SESSION['cfgMain'] ?? new LAMCfgMain();
-		$override = static fn(?string $value, int $default): int => is_numeric($value) ? (int) $value : $default;
+		$limits = getPasswordPolicyMinimums($cfg, $profile);
+		$policy = array_shift($limits);
+		if ($this->settings['mode'] !== 'random') {
+			// Longer words only add lowercase letters. If the longest
+			// combination fails, no retry can possibly meet these rules.
+			$longest = $this->getPartCounts(true);
+			if ((array_sum($longest) < $policy) || !$this->matchesRules($longest, $limits, $cfg)) {
+				throw new LAMException(_('The selected format cannot satisfy the password policy. Check the length, capitalization, digits and separators.'));
+			}
+			if ($s['mode'] === 'words') {
+				$shortest = $this->getPartCounts(false);
+				$this->variableWordLength = ($shortest !== $longest);
+				$this->shortestWordsPass = (array_sum($shortest) >= $policy) && $this->matchesRules($shortest, $limits, $cfg);
+			}
+			return;
+		}
 		$mode = $this->settings['lengthMode'];
-		$policy = $override($profile?->getPwdPolicyMinLength(), $cfg->passwordMinLength);
-		if (($policy < 1) && ($mode !== 'fixed')) {
+		if (($policy < 1) && in_array($mode, ['policy', 'range'], true)) {
 			throw new LAMException(_('Set a minimum length in the password policy or choose a fixed password length.'));
 		}
-		$limits = [
-			$override($profile?->getpwdPolicyMinLowercase(), $cfg->passwordMinLower),
-			$override($profile?->getPwdPolicyMinUppercase(), $cfg->passwordMinUpper),
-			$override($profile?->getPwdPolicyMinNumeric(), $cfg->passwordMinNumeric),
-			$override($profile?->getPwdPolicyMinSymbolic(), $cfg->passwordMinSymbol)
-		];
 		$alphabet = $this->settings['alphabet'];
 		$this->classes = [
 			(string) preg_replace('/[^a-z]/', '', $alphabet),
@@ -168,7 +185,12 @@ final class UserPasswordGenerator {
 			(string) preg_replace('/[^0-9]/', '', $alphabet),
 			(string) preg_replace('/[a-zA-Z0-9]/', '', $alphabet)
 		];
-		$this->required = $this->getRequiredCounts($limits, $cfg->passwordMinClasses, $cfg->checkedRulesCount);
+		$this->required = $this->getRequiredCounts($limits, $cfg);
+		if ($mode === 'legacy') {
+			$this->minimum = array_sum(getRandomPasswordLengths(14, $profile));
+			$this->maximum = $this->minimum;
+			return;
+		}
 		// Required characters count towards the total length.
 		$this->minimum = max($policy, array_sum($this->required[0]));
 		if ($mode === 'fixed') {
@@ -202,7 +224,7 @@ final class UserPasswordGenerator {
 	 * @return int[][] shortest combinations of character counts
 	 * @throws LAMException insufficient alphabet
 	 */
-	private function getRequiredCounts(array $limits, int $minClasses, int $rules): array {
+	private function getRequiredCounts(array $limits, LAMCfgMain $cfg): array {
 		$combinations = [[]];
 		foreach ($limits as $i => $limit) {
 			$counts = ($this->classes[$i] === '') ? [0] : array_unique([0, 1, $limit]);
@@ -214,16 +236,9 @@ final class UserPasswordGenerator {
 			}
 			$combinations = $next;
 		}
-		$requiredRules = ($rules === -1) ? 5 : $rules;
 		$byLength = [];
 		foreach ($combinations as $counts) {
-			$matches = (count(array_filter($counts)) >= $minClasses) ? 1 : 0;
-			foreach ($limits as $i => $limit) {
-				if ($counts[$i] >= $limit) {
-					$matches++;
-				}
-			}
-			if ($matches >= $requiredRules) {
+			if ($this->matchesRules($counts, $limits, $cfg)) {
 				$byLength[array_sum($counts)][] = $counts;
 			}
 		}
@@ -231,6 +246,55 @@ final class UserPasswordGenerator {
 			throw new LAMException(_('The allowed characters cannot satisfy the password policy.'));
 		}
 		return $byLength[min(array_keys($byLength))];
+	}
+
+	/**
+	 * Count the four class rules and the minimum number of classes exactly
+	 * as checkPasswordStrength() does. A setting of -1 requires all five.
+	 *
+	 * @param int[] $counts available lowercase letters, capitals, digits and symbols
+	 * @param int[] $limits required counts in the same order
+	 */
+	private function matchesRules(array $counts, array $limits, LAMCfgMain $cfg): bool {
+		$matches = (count(array_filter($counts)) >= $cfg->passwordMinClasses) ? 1 : 0;
+		foreach ($limits as $i => $limit) {
+			if ($counts[$i] >= $limit) {
+				$matches++;
+			}
+		}
+		return $matches >= (($cfg->checkedRulesCount === -1) ? 5 : $cfg->checkedRulesCount);
+	}
+
+	/**
+	 * Count the letters after filtering and capitalization. Every syllable
+	 * has three letters. For words the first and later lists may differ.
+	 *
+	 * @return int[] lowercase letters, capitals, digits and symbols
+	 */
+	private function getPartCounts(bool $longest): array {
+		$s = $this->settings;
+		$count = (int) $s['count'];
+		$letters = 3 * $count;
+		if ($s['mode'] === 'words') {
+			$length = $longest ? max(...) : min(...);
+			$letters = $length(array_map(strlen(...), $this->firstPart[0]))
+				+ ($count - 1) * $length(array_map(strlen(...), $this->otherParts[0]));
+		}
+		$upper = match ($s['case']) {
+			'all' => $count,
+			'first' => 1,
+			default => 0
+		};
+		return [$letters - $upper, $upper, (int) $s['digits'], $this->separatorCount()];
+	}
+
+	/** In suffix mode only the final digit block gets a separator. */
+	private function separatorCount(): int {
+		$s = $this->settings;
+		if ($s['symbols'] === '') {
+			return 0;
+		}
+		return ($s['position'] === 'suffix') ? (int) ($s['digits'] > 0) : (int) $s['count'] - 1;
 	}
 
 	/**
@@ -391,7 +455,7 @@ final class UserPasswordGenerator {
 	 *
 	 * @see https://doi.org/10.6028/NIST.SP.800-90B Section 2.1, definition of min-entropy
 	 *
-	 * @return array{bits: ?int, choices: string, warning: string}
+	 * @return array{bits: ?int, unrounded: ?float, choices: string, warning: string}
 	 */
 	public function getEntropyEstimate(): array {
 		$s = $this->settings;
@@ -400,9 +464,7 @@ final class UserPasswordGenerator {
 		}
 		$count = (int) $s['count'];
 		$digits = (int) $s['digits'];
-		// In suffix mode only the digit block gets a separator. With no
-		// digits there is no block. Other modes separate adjacent groups.
-		$separators = ($s['position'] === 'suffix') ? (int) ($digits > 0) : $count - 1;
+		$separators = $this->separatorCount();
 		$symbols = strlen($s['symbols']);
 		$warning = '';
 		// A word uses one list. A syllable has three independent draws,
@@ -413,20 +475,16 @@ final class UserPasswordGenerator {
 		if ($s['mode'] === 'words') {
 			$choices = ($first === $other) ? sprintf(_('%s distinct words after filtering.'), $first)
 				: sprintf(_('%s choices for the first word, %s for each other word.'), $first, $other);
-			$firstLengths = array_map(strlen(...), $this->firstPart[0]);
-			$otherLengths = array_map(strlen(...), $this->otherParts[0]);
-			$shortest = min($firstLengths) + ($count - 1) * min($otherLengths);
-			$longest = max($firstLengths) + ($count - 1) * max($otherLengths);
 			// "aaa" + "aaaa" and "aaaa" + "aaa" can give the same password.
 			// Counting both would overstate the number of distinct outputs.
 			// Fixed lengths, capital initials or a non-letter at every
 			// boundary let us recover the sequence unambiguously.
 			$separate = ($s['case'] === 'all') || (($symbols > 0) && ($s['position'] !== 'suffix'))
 				|| (($s['position'] === 'between') && ($digits >= $count - 1));
-			if (!$separate && ($shortest !== $longest)) {
+			if (!$separate && $this->variableWordLength) {
 				$warning = _('Word boundaries may be ambiguous. Separate each pair of words or use a single word length.');
 			}
-			elseif (!$this->shortestWordsPassPolicy($shortest, $separators)) {
+			elseif (!$this->shortestWordsPass) {
 				$warning = _('The policy may exclude some word combinations. Increase the minimum word length or the word count.');
 			}
 		}
@@ -446,33 +504,22 @@ final class UserPasswordGenerator {
 			$bits += $separators * log($symbols, 2);
 			$choices .= ' ' . sprintf(_('%s choices per separator.'), $symbols);
 		}
-		return ['bits' => $warning === '' ? (int) floor($bits) : null, 'choices' => $choices, 'warning' => $warning];
+		return $this->estimate($bits, $choices, $warning);
 	}
 
 	/**
-	 * Test the shortest possible sequence against the local length and
-	 * character class rules. Longer words only add lowercase letters.
-	 * If even the shortest sequence passes, every sequence passes these
-	 * rules. Otherwise some draws may be discarded and we omit the estimate.
-	 * The sample represents character counts only and must stay local.
+	 * Compare before rounding. Two different bounds can both display as 61
+	 * bits. If we cannot justify a bound, omit it from the comparison too.
+	 *
+	 * @return array{bits: ?int, unrounded: ?float, choices: string, warning: string}
 	 */
-	private function shortestWordsPassPolicy(int $letters, int $separators): bool {
-		if (!isset($_SESSION['cfgMain']) || !empty($_SESSION['cfgMain']->externalPwdCheckUrl)) {
-			return false;
-		}
-		$s = $this->settings;
-		$count = (int) $s['count'];
-		$upper = match ($s['case']) {
-			'all' => $count,
-			'first' => 1,
-			default => 0
-		};
-		$sample = str_repeat('A', $upper) . str_repeat('a', $letters - $upper)
-			. str_repeat('2', (int) $s['digits']);
-		if ($s['symbols'] !== '') {
-			$sample .= str_repeat('-', $separators);
-		}
-		return checkPasswordStrength($sample, [], [])->isValid();
+	private function estimate(float $bits, string $choices, string $warning = ''): array {
+		return [
+			'bits' => ($warning === '') ? (int) floor($bits) : null,
+			'unrounded' => ($warning === '') ? $bits : null,
+			'choices' => $choices,
+			'warning' => $warning
+		];
 	}
 
 	/**
@@ -485,27 +532,27 @@ final class UserPasswordGenerator {
 	 * Longer lengths only add unrestricted draws. We give no extra bits for
 	 * selecting a length, picking a combination or shuffling the result.
 	 *
-	 * @return array{bits: ?int, choices: string, warning: string}
+	 * @return array{bits: ?int, unrounded: ?float, choices: string, warning: string}
 	 */
 	private function estimateRandomCharacters(): array {
 		$alphabet = strlen($this->settings['alphabet']);
 		$choices = sprintf(_('%s distinct characters after filtering.'), $alphabet);
-		if ($this->settings['lengthMode'] === 'legacy') {
-			$lengths = getRandomPasswordLengths(14);
+		if (!empty($this->originalLengths)) {
 			$pools = getRandomPasswordAlphabets();
 			$cfg = $_SESSION['cfgMain'] ?? new LAMCfgMain();
-			if (($this->settings['alphabet'] !== count_chars($pools[0], 3))
-				|| (count(array_filter(array_slice($lengths, 1))) < $cfg->passwordMinClasses)) {
-				return ['bits' => null, 'choices' => $choices,
-					'warning' => _('The previous LAM calculation may discard candidates. Choose a different length option for an estimate.')];
+			if (count(array_filter(array_slice($this->originalLengths, 1))) < $cfg->passwordMinClasses) {
+				return $this->estimate(0, $choices, _('The previous LAM calculation may discard candidates. Choose a different length option for an estimate.'));
 			}
-			// getRandomNumber() supplies six random bytes. Reducing modulo
-			// n gives at most ceil(2^48 / n) inputs for any one character.
-			// For the original pools (65, 26, 26, 10, 3) this lets us count
-			// 6, 4, 4, 3 and 1 whole bits per draw respectively.
+			// getRandomNumber() supplies six random bytes. After reduction
+			// modulo n at most ceil(2^48 / n) inputs map to one character.
+			// Divide by 2^48 for its probability, then take -log2(p).
+			// Rounding each draw separately would hide small differences
+			// when comparing the original pools with a custom alphabet.
+			$inputs = 2 ** 48;
 			$bits = 0;
 			foreach ($pools as $i => $pool) {
-				$bits += $lengths[$i] * floor(log(strlen($pool), 2));
+				$mostLikely = ceil($inputs / strlen($pool)) / $inputs;
+				$bits -= $this->originalLengths[$i] * log($mostLikely, 2);
 			}
 			$choices .= ' ' . _('The previous LAM calculation adds required characters to the random part.');
 		}
@@ -527,7 +574,7 @@ final class UserPasswordGenerator {
 			}
 			$choices .= ' ' . sprintf(_('At the shortest length, %s characters use the full alphabet.'), $free);
 		}
-		return ['bits' => (int) floor($bits), 'choices' => $choices, 'warning' => ''];
+		return $this->estimate($bits, $choices);
 	}
 
 	/**
@@ -556,15 +603,10 @@ final class UserPasswordGenerator {
 	public function generate(): string {
 		$s = $this->settings;
 		if ($s['mode'] === 'random') {
-			if ($s['lengthMode'] !== 'legacy') {
-				return $this->randomCharacters();
+			if (!empty($this->originalLengths)) {
+				return generateRandomPasswordFromPools($this->originalLengths, false);
 			}
-			// Preserve LAM's original automatic length for existing profiles.
-			if ($s['alphabet'] === count_chars(getRandomPasswordAlphabets()[0], 3)) {
-				return generateRandomPassword(14, false);
-			}
-			$length = array_sum(getRandomPasswordLengths(14));
-			return $this->random->getBytesFromString($s['alphabet'], $length);
+			return $this->randomCharacters();
 		}
 		$count = (int) $s['count'];
 		$digits = (int) $s['digits'];

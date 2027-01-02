@@ -120,9 +120,40 @@ class UserPasswordGeneratorTest extends TestCase {
 		$settings['maxTotalLength'] = '16';
 		$this->assertSame(84, (new UserPasswordGenerator($settings))->getEntropyEstimate()['bits']);
 		// The original calculation adds four draws to the 16 free ones.
-		// Counting only whole bits per draw gives 16 * 6 + 4 + 4 + 3 + 1.
-		$this->assertSame(108, (new UserPasswordGenerator([]))->getEntropyEstimate()['bits']);
-		$this->assertNull((new UserPasswordGenerator(['avoid' => 'true']))->getEntropyEstimate()['bits']);
+		// Allow for modulo rounding before taking the final whole bits.
+		// The bound is just below log2(65^16 * 26^2 * 10 * 3).
+		$this->assertSame(110, (new UserPasswordGenerator([]))->getEntropyEstimate()['bits']);
+		// The filtered alphabet keeps the old length, with 16 free draws.
+		$this->assertSame(107, (new UserPasswordGenerator(['avoid' => 'true']))->getEntropyEstimate()['bits']);
+	}
+
+	public function testEstimateBeforeRounding(): void {
+		$settings = ['lengthMode' => 'fixed', 'length' => '2', 'alphabet' => 'abcde'];
+		$before = (new UserPasswordGenerator($settings))->getEntropyEstimate();
+		$settings['alphabet'] = 'abcd';
+		$after = (new UserPasswordGenerator($settings))->getEntropyEstimate();
+		// 25 and 16 equally likely outcomes both give four whole bits.
+		$this->assertSame(4, $before['bits']);
+		$this->assertSame(4, $after['bits']);
+		$this->assertLessThan($before['unrounded'], $after['unrounded']);
+	}
+
+	public function testOriginalGeneratorWithPossibleRejection(): void {
+		$_SESSION['cfgMain']->passwordMinClasses = 3;
+		$estimate = (new UserPasswordGenerator([]))->getEntropyEstimate();
+		$this->assertNull($estimate['bits']);
+		$this->assertNull($estimate['unrounded']);
+		$this->assertNotEmpty($estimate['warning']);
+	}
+
+	public function testOriginalDrawsUseTheMostLikelyCharacter(): void {
+		// Fourteen independent choices from 65 characters. The largest
+		// bucket has one more input than the smallest one.
+		$estimate = (new UserPasswordGenerator([]))->getEntropyEstimate();
+		$inputs = 2 ** 48;
+		$largest = intdiv($inputs, 65) + 1;
+		$this->assertEqualsWithDelta(-log(($largest / $inputs) ** 14, 2), $estimate['unrounded'], 1e-13);
+		$this->assertLessThan(14 * log(65, 2), $estimate['unrounded']);
 	}
 
 	public function testEntropyWithUnequalProbabilities(): void {
@@ -177,17 +208,66 @@ class UserPasswordGeneratorTest extends TestCase {
 	}
 
 	public function testPreviewChecksCompletePassword(): void {
-		$_SESSION['config']->setPwdPolicyMinLength('30');
 		$generator = new UserPasswordGenerator(['mode' => 'syllables', 'count' => '3']);
 		$this->assertSame(sprintf(_('%s syllables'), 3), $generator->getDescription());
+		// A change after construction must still be enforced on the result.
+		$_SESSION['config']->setPwdPolicyMinLength('30');
 		$this->expectException(LAMException::class);
 		$generator->generateChecked();
+	}
+
+	public function testSyllablesMustMeetEditedPolicy(): void {
+		$edited = new LAMConfig();
+		$edited->setPwdPolicyMinUppercase('1');
+		$this->expectException(LAMException::class);
+		$edited->setPasswordGenerator(['mode' => 'syllables', 'case' => 'lower']);
+	}
+
+	public function testSuffixNeedsDigitsForSeparator(): void {
+		$_SESSION['cfgMain']->passwordMinSymbol = 1;
+		$settings = ['mode' => 'syllables', 'position' => 'suffix', 'digits' => '1'];
+		$_SESSION['config']->setPasswordGenerator($settings);
+		$settings['digits'] = '0';
+		$this->expectException(LAMException::class);
+		$_SESSION['config']->setPasswordGenerator($settings);
+	}
+
+	public function testOnlyTheLongestWordsMeetThePolicy(): void {
+		$name = $this->createWordList("reed\nriver\n");
+		$settings = ['mode' => 'words', 'list' => $name, 'count' => '2', 'digits' => '0'];
+		$edited = new LAMConfig();
+		$edited->setPwdPolicyMinLength('11');
+		$edited->setPasswordGenerator($settings);
+		// Two five-letter words plus one hyphen fit. A shorter word
+		// would cause rejection, so the preview must not claim a bound.
+		$estimate = (new UserPasswordGenerator($settings, $edited))->getEntropyEstimate();
+		$this->assertNull($estimate['bits']);
+		$this->assertNull($estimate['unrounded']);
+		$edited->setPwdPolicyMinLength('12');
+		$this->expectException(LAMException::class);
+		$edited->setPasswordGenerator($settings);
+	}
+
+	public function testCustomAlphabetWithPreviousLength(): void {
+		$edited = new LAMConfig();
+		$edited->setPwdPolicyMinNumeric('10');
+		$settings = ['lengthMode' => 'legacy', 'alphabet' => 'a1'];
+		$edited->setPasswordGenerator($settings);
+		$password = (new UserPasswordGenerator($settings, $edited))->generate();
+		$this->assertSame(24, strlen($password));
+		$this->assertGreaterThanOrEqual(10, substr_count($password, '1'));
+		// Excluding 1 leaves two letters but no eligible digit.
+		$settings['alphabet'] = 'ab1';
+		$settings['avoid'] = 'true';
+		$this->expectException(LAMException::class);
+		$edited->setPasswordGenerator($settings);
 	}
 
 	public function testProfileBeingEdited(): void {
 		$_SESSION['config']->setPwdPolicyMinLength('30');
 		$edited = new LAMConfig();
 		$edited->setPwdPolicyMinLength('16');
+		$this->assertSame(16, strlen((new UserPasswordGenerator([], $edited))->generate()));
 		$edited->setPasswordGenerator(['lengthMode' => 'range', 'maxTotalLength' => '16']);
 		$this->expectException(LAMException::class);
 		$edited->setPasswordGenerator(['lengthMode' => 'range', 'maxTotalLength' => '15']);
