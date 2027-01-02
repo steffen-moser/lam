@@ -1234,6 +1234,8 @@ class LAMConfig {
 	private string $pwdPolicyMinUppercase = '';
 	private string $pwdPolicyMinNumeric = '';
 	private string $pwdPolicyMinSymbolic = '';
+	/** @var array<string,string> Settings for generating user passwords */
+	private array $passwordGenerator = [];
 
 	/** @var string[] $settings List of all settings in config file */
 	private array $settings = ["ServerURL", "useTLS", "followReferrals", 'pagedResults', 'adShowDeleted', "Passwd", "Admins",
@@ -1250,7 +1252,7 @@ class LAMConfig {
 		'twoFactorAuthenticationDomain', 'twoFactorAuthenticationAttribute', 'twoFactorAllowToRememberDevice',
 		'twoFactorRememberDeviceDuration', 'twoFactorRememberDevicePassword', 'referentialIntegrityOverlay',
 		'hidePasswordPromptForExpiredPasswords', 'hideDnPart', 'pwdPolicyMinLength', 'pwdPolicyMinLowercase',
-		'pwdPolicyMinUppercase', 'pwdPolicyMinNumeric', 'pwdPolicyMinSymbolic', 'loginHeader', 'loginFooter',
+		'pwdPolicyMinUppercase', 'pwdPolicyMinNumeric', 'pwdPolicyMinSymbolic', 'passwordGenerator', 'loginHeader', 'loginFooter',
 		'backgroundColor', 'primaryColor', 'secondaryColor', 'backgroundImage'
 	];
 
@@ -3127,6 +3129,23 @@ class LAMConfig {
 	 */
 	public function setPwdPolicyMinSymbolic(string $pwdPolicyMinSymbolic): void {
 		$this->pwdPolicyMinSymbolic = $pwdPolicyMinSymbolic;
+	}
+
+	/**
+	 * @return array<string,string> password generator settings
+	 */
+	public function getPasswordGenerator(): array {
+		return $this->passwordGenerator + UserPasswordGenerator::DEFAULTS;
+	}
+
+	/**
+	 * @param array<string,string> $settings password generator settings
+	 * @throws LAMException invalid settings
+	 */
+	public function setPasswordGenerator(array $settings): void {
+		// Validate before replacing the working configuration.
+		new UserPasswordGenerator($settings, $this);
+		$this->passwordGenerator = $settings;
 	}
 
 }

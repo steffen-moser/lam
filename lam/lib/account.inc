@@ -36,6 +36,8 @@ use LAM\TYPES\TypeManager;
 use LDAP\Connection;
 use Random\Randomizer;
 
+include_once __DIR__ . '/userPassword.inc';
+
 /**
  * Adapted version of preg_split that returns an empty array instead of false on error.
  * @see preg_split()
@@ -351,6 +353,66 @@ function pwd_is_enabled($hash) {
 }
 
 /**
+ * Generates a password for a user account. Keep the server profile out
+ * of generateRandomPassword() so technical callers retain their format.
+ *
+ * @param string[] $userNames user names to exclude according to the password policy
+ * @param string[] $otherUserAttrs additional values for the policy check
+ * @return string password
+ * @throws LAMException no valid password could be generated
+ */
+function generateUserPassword(array $userNames = [], array $otherUserAttrs = []): string {
+	$settings = isset($_SESSION['config']) ? $_SESSION['config']->getPasswordGenerator() : [];
+	return (new UserPasswordGenerator($settings))->generateChecked($userNames, $otherUserAttrs);
+}
+
+/**
+ * LAM's original calculation adds the minimum for each class to the
+ * random part. Share these counts with the preview so both use the
+ * same global and profile limits for existing installations.
+ *
+ * @return array{int,int,int,int,int} random, lowercase, uppercase, digits and symbols
+ */
+function getRandomPasswordLengths(int $length): array {
+	$cfg = $_SESSION['cfgMain'] ?? new LAMCfgMain();
+	$minLength = $cfg->passwordMinLength;
+	$length = max($length, $minLength);
+	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinLength())) {
+		$length = max($length, $_SESSION['config']->getPwdPolicyMinLength());
+	}
+	$minLower = $cfg->passwordMinLower;
+	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getpwdPolicyMinLowercase())) {
+		$minLower = intval($_SESSION['config']->getpwdPolicyMinLowercase());
+	}
+	$minUpper = $cfg->passwordMinUpper;
+	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinUppercase())) {
+		$minUpper = $_SESSION['config']->getPwdPolicyMinUppercase();
+	}
+	$minNumeric = $cfg->passwordMinNumeric;
+	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinNumeric())) {
+		$minNumeric = $_SESSION['config']->getPwdPolicyMinNumeric();
+	}
+	$minSymbols = $cfg->passwordMinSymbol;
+	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinSymbolic())) {
+		$minSymbols = $_SESSION['config']->getPwdPolicyMinSymbolic();
+	}
+	return [(int) $length, (int) $minLower, (int) $minUpper, (int) $minNumeric, (int) $minSymbols];
+}
+
+/**
+ * Character pools for the original password generator and its preview.
+ *
+ * @return array{string,string,string,string,string} all, lowercase, uppercase, digits and symbols
+ */
+function getRandomPasswordAlphabets(): array {
+	$lower = 'abcdefghijklmnopqrstuvwxyz';
+	$upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+	$digits = '0123456789';
+	$symbols = '.-_';
+	return [$digits . $lower . $upper . $symbols, $lower, $upper, $digits, $symbols];
+}
+
+/**
  * Generates a random password with 14 digits by default.
  *
  * @param int $length length of password (defaults to 14)
@@ -358,38 +420,13 @@ function pwd_is_enabled($hash) {
  * @return String password
  */
 function generateRandomPassword($length = 14, bool $checkStrength = true): string {
-	$cfg = $_SESSION['cfgMain'] ?? new LAMCfgMain();
-	$minLength = $cfg->passwordMinLength;
-	$length = max($length, $minLength);
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinLength())) {
-		$length = max($length, $_SESSION['config']->getPwdPolicyMinLength());
-	}
-	$listAll = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-_';
+	[$length, $minLower, $minUpper, $minNumeric, $minSymbols] = getRandomPasswordLengths($length);
+	[$listAll, $listLower, $listUpper, $listNumeric, $listSymbol] = getRandomPasswordAlphabets();
 	$allLength = strlen($listAll);
-	$listLower = 'abcdefghijklmnopqrstuvwxyz';
 	$lowerLength = strlen($listLower);
-	$minLower = $cfg->passwordMinLower;
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getpwdPolicyMinLowercase())) {
-		$minLower = intval($_SESSION['config']->getpwdPolicyMinLowercase());
-	}
-	$listUpper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 	$upperLength = strlen($listUpper);
-	$minUpper = $cfg->passwordMinUpper;
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinUppercase())) {
-		$minUpper = $_SESSION['config']->getPwdPolicyMinUppercase();
-	}
-	$listNumeric = '0123456789';
 	$numericLength = strlen($listNumeric);
-	$minNumeric = $cfg->passwordMinNumeric;
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinNumeric())) {
-		$minNumeric = $_SESSION['config']->getPwdPolicyMinNumeric();
-	}
-	$listSymbol = '.-_';
 	$symbolLength = strlen($listSymbol);
-	$minSymbols = $cfg->passwordMinSymbol;
-	if (isset($_SESSION['config']) && is_numeric($_SESSION['config']->getPwdPolicyMinSymbolic())) {
-		$minSymbols = $_SESSION['config']->getPwdPolicyMinSymbolic();
-	}
 	for ($x = 0; $x < 10000; $x++) {
 		$password = '';
 		for ($i = 0; $i < $minLower; $i++) {

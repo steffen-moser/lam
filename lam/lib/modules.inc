@@ -1208,9 +1208,13 @@ class accountContainer {
 		$sendMail = isset($input['sendMail']) && ($input['sendMail'] == 'true');
 		$sendSms = isset($input['sendSms']) && ($input['sendSms'] == 'true');
 		if ($random) {
-			$password1 = generateRandomPassword();
-			if (!$sendMail && !$sendSms) {
-				$return['messages'] .= StatusMessage('INFO', _('The password was set to:') . ' ' . htmlspecialchars($password1), '', [], true);
+			try {
+				$password1 = $this->generateAccountPassword();
+			}
+			catch (LAMException $e) {
+				$return['messages'] = StatusMessage('ERROR', $e->getTitle(), '', [], true);
+				$return['errorsOccurred'] = 'true';
+				return $return;
 			}
 		}
 		else {
@@ -1253,6 +1257,14 @@ class accountContainer {
 				}
 			}
 		}
+		// Wait for all password modules to accept the value before showing
+		// it to the operator or preparing a notification.
+		if ($random && ($return['errorsOccurred'] === 'true')) {
+			return $return;
+		}
+		if ($random && !$sendMail && !$sendSms) {
+			$return['messages'] .= StatusMessage('INFO', _('The password was set to:') . ' ' . htmlspecialchars($password1), '', [], true);
+		}
 		if (isLAMProVersion() && $sendMail) {
 			$this->sendPasswordViaMail = $password1;
 			if (($_SESSION['config']->getLamProMailAllowAlternateAddress() != 'false') && !empty($input['sendMailAlternateAddress'])) {
@@ -1279,6 +1291,24 @@ class accountContainer {
 			}
 		}
 		return $return;
+	}
+
+	/**
+	 * Applies the same account-specific policy checks as the quick change page.
+	 *
+	 * @throws LAMException no valid password could be generated
+	 */
+	private function generateAccountPassword(): string {
+		$names = [];
+		$attributes = [];
+		foreach ($this->module as $module) {
+			if ($module instanceof passwordService) {
+				$names[] = $module->getPasswordQuickChangePasswordStrengthUserName();
+				$attributes = array_merge($attributes, $module->getPasswordQuickChangePasswordStrengthAttributes());
+			}
+		}
+		$notEmpty = static fn(?string $value): bool => ($value !== null) && ($value !== '');
+		return generateUserPassword(array_filter($names, $notEmpty), array_filter($attributes, $notEmpty));
 	}
 
 	/**

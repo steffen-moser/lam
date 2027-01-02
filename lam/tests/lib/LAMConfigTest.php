@@ -1026,6 +1026,23 @@ class LAMConfigTest extends TestCase {
 		$this->lAMConfig->importData($importData);
 	}
 
+	public function testPasswordGenerator(): void {
+		$this->assertSame('random', $this->lAMConfig->getPasswordGenerator()['mode']);
+		$this->assertSame('legacy', $this->lAMConfig->getPasswordGenerator()['lengthMode']);
+		$this->assertSame('', $this->lAMConfig->getPasswordGenerator()['length']);
+		$this->assertSame('', $this->lAMConfig->getPasswordGenerator()['maxTotalLength']);
+		$this->assertSame('false', $this->lAMConfig->getPasswordGenerator()['avoid']);
+		$this->lAMConfig->setPwdPolicyMinLength('16');
+		$settings = ['lengthMode' => 'range', 'maxTotalLength' => '18'];
+		$this->lAMConfig->setPasswordGenerator($settings);
+		$this->doSave();
+		$this->assertSame($settings + UserPasswordGenerator::DEFAULTS, $this->lAMConfig->getPasswordGenerator());
+		$settings = ['mode' => 'syllables', 'symbols' => '.-', 'digits' => '0'];
+		$this->lAMConfig->setPasswordGenerator($settings);
+		$this->doSave();
+		$this->assertSame($settings + UserPasswordGenerator::DEFAULTS, $this->lAMConfig->getPasswordGenerator());
+	}
+
 	/**
 	 * Saves the config
 	 *

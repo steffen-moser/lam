@@ -202,8 +202,18 @@ $helpArray = [
 	"242" => ["Headline" => _("Password policy"),
 		"Text" => _("Here you can specify minimum requirements for passwords. The character classes are: lowercase, uppercase, numeric and symbols.")
 	],
+	"243" => ["Headline" => _('Password generator'),
+		"Text" => _('For random characters, use the shortest length allowed by the password policy, enter a fixed length or let LAM choose a length between the policy minimum and a maximum. If the policy has no minimum length, set one or choose a fixed length.')
+			. ' ' . _('For example, a policy requiring 16 characters including one lowercase letter, one uppercase letter, one digit and one symbol gives 16 characters at the policy minimum. A maximum of 20 allows 16 to 20 characters. The previous LAM calculation adds the four required characters to the 16 random characters, giving 20.')
+			. ' ' . _('For words and syllables, LAM picks a separator at random from the special characters you enter. Leave the field empty to omit separators. Set the number of digits to zero to omit digits. The result must match the password policy.')
+			. ' ' . _('The preview uses the current form values without saving them. LAM generates a fresh password when you create an account or change a password. Only then can it check user attributes and contact an external password service.')
+			. ' ' . _('The estimate is a lower bound on local min-entropy, rounded down. A smaller selection can make passwords easier to guess. LAM counts the shortest length and the least favourable combination of required characters. Fixed capitalization and fixed separators add no randomness. The estimate does not measure the strength of an individual password.')
+	],
 	"244" => ["Headline" => _('PHP error reporting'),
 		"Text" => _('Defines if the PHP error reporting setting from php.ini is used or the setting preferred by LAM ("E_ALL & ~E_NOTICE"). If you do not develop LAM modules please use the default. This will prevent displaying messages that are useful only for developers.')
+	],
+	"245" => ["Headline" => _('Word list'),
+		"Text" => _('Choose a local word list. To add a list, install a text file in lib/passwords with the extension .txt and one word per line using the letters A to Z. The length settings apply to each word. Restrictive filters reduce the number of available words.')
 	],
 	"246" => ["Headline" => _('Number of rules that must match'),
 		"Text" => _('Specifies the number of above password rules that must be fulfilled.')
